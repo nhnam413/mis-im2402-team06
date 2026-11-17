@@ -1,49 +1,74 @@
-# Chatbot hỗ trợ khách hàng Jollibee – Demo v1
+# Chatbot tư vấn Jollibee
 
-## Giới thiệu
-Đây là bản demo học tập của chatbot hỗ trợ khách hàng. Chatbot tìm câu trả lời
-từ dữ liệu CSV mẫu. Đây chưa phải hệ thống chính thức của Jollibee và chưa phải
-mô hình AI đã được huấn luyện.
+Đồ án chatbot tiếng Việt dùng RAG, Ollama và Streamlit. Chatbot tư vấn menu, giá,
+cửa hàng, khuyến mãi và dịch vụ; không đặt hàng hoặc thanh toán.
 
-## Công nghệ
-- Python
-- Flask
-- Pandas
-- HTML, CSS, JavaScript
-- CSV
+## 1. Cấu trúc dự án
 
-## Cấu trúc
-- `app.py`: máy chủ Flask và API `/chat`
-- `knowledge.py`: tìm câu trả lời từ CSV
-- `data/knowledge_base.csv`: dữ liệu mẫu
-- `templates/index.html`: giao diện
-- `static/style.css`: định dạng giao diện
-- `static/script.js`: gửi câu hỏi đến Flask
+- `data/data.xlsx`: nguồn menu ban đầu, chỉ dùng làm fallback khi web không tải được.
+- `data/knowledge_base.jsonl`: **file dữ liệu duy nhất mà chatbot sử dụng**. Mỗi dòng
+  chứa một bản ghi menu, cửa hàng, FAQ, dịch vụ hoặc khuyến mãi cùng URL nguồn.
+- `src/step_01_ingest.py`: crawl nguồn chính thức và tạo lại file JSONL theo cách atomic.
+- `src/step_02_chatbot.py`: cấu hình, xử lý dữ liệu, kết nối Ollama, tìm kiếm và hội thoại.
+- `step_03_streamlit_app.py`: giao diện web Streamlit.
+- `tests/test_step_01_ingest.py`: kiểm thử thu thập và chuẩn hóa dữ liệu.
+- `tests/test_step_02_chatbot.py`: kiểm thử các chức năng chatbot và giao diện.
+- BM25 tìm ứng viên; `qwen3-embedding:0.6b` xếp hạng lại khi Ollama sẵn sàng.
+- `qwen3:1.7b` tạo câu trả lời dựa trên ngữ cảnh đã truy xuất.
 
-## Cài đặt
-Mở Terminal tại thư mục dự án và chạy:
+## 2. Cài đặt trên Windows
 
-```bash
+```powershell
+py -m venv .venv
+.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+Copy-Item .env.example .env
 ```
 
-## Khởi chạy
+Cài [Ollama](https://ollama.com/) và tải model:
 
-```bash
-python app.py
+```powershell
+ollama pull qwen3:1.7b
+ollama pull qwen3-embedding:0.6b
 ```
 
-Mở trình duyệt tại:
+## 3. Tạo dữ liệu
 
-`http://127.0.0.1:5000`
+Crawl menu, cửa hàng, Help Center, khuyến mãi và dịch vụ chính thức:
 
-## Lưu ý dữ liệu
-Các câu trả lời trong CSV là dữ liệu minh họa để thử nghiệm kỹ thuật.
-Cần xác minh menu, giá, khuyến mãi, giờ hoạt động và chính sách với nguồn
-Jollibee chính thức trước khi công bố hoặc sử dụng như thông tin thực tế.
+```powershell
+python -m src.step_01_ingest
+```
 
-## Giới hạn Demo v1
-- So khớp từ khóa đơn giản, chưa phải RAG/vector search.
-- Chưa tích hợp mô hình AI bên ngoài.
-- Chưa fine-tune/huấn luyện mô hình.
-- Cần kiểm thử thêm với bộ câu hỏi thực tế.
+Nếu đang ngoại tuyến, chỉ chuẩn hóa menu từ Excel:
+
+```powershell
+python -m src.step_01_ingest --offline
+```
+
+Lệnh luôn tạo đúng một đầu ra: `data/knowledge_base.jsonl`. Khi crawl menu chính
+thức thành công, menu Excel cũ không được trộn vào để tránh xung đột giá.
+
+## 4. Chạy ứng dụng
+
+```powershell
+streamlit run step_03_streamlit_app.py
+```
+
+Mặc định ứng dụng mở tại `http://localhost:8501`.
+
+## 5. Kiểm tra chất lượng mã nguồn
+
+```powershell
+pytest -q
+ruff check .
+ruff format --check .
+ty check
+```
+
+## 6. Giới hạn
+
+- Đây là đồ án/demo, không phải kênh chính thức của Jollibee.
+- Dữ liệu thay đổi theo thời gian; hãy chạy lại `python -m src.step_01_ingest` trước khi demo.
+- Không suy đoán dị ứng, dinh dưỡng, tình trạng còn món hoặc phạm vi giao hàng nếu
+  nguồn chính thức không cung cấp.
