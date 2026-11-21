@@ -1,8 +1,5 @@
-from pathlib import Path
-
 from src.step_01_ingest import (
     classify_menu_label,
-    excel_menu_records,
     link_combo_components,
     merge_menu_records,
     parse_catalog_category_html,
@@ -11,14 +8,6 @@ from src.step_01_ingest import (
     parse_stores_html,
 )
 from src.step_02_chatbot import KnowledgeRecord
-
-
-def test_excel_fallback_has_menu_records() -> None:
-    records = excel_menu_records(Path("data/data.xlsx"))
-    assert len(records) >= 60
-    assert any(record.title == "Mì Ý Jolly vừa" for record in records)
-    assert all(record.type == "menu" for record in records)
-    assert all(record.label in {"dish", "combo"} for record in records)
 
 
 def test_parse_menu_html() -> None:
@@ -83,7 +72,9 @@ def test_catalog_parser_and_help_center_price_precedence() -> None:
     html = """
     <ul class="products-grid product-items">
       <li class="product-item">
-        <a class="product-item-link" href="/combo-moi.html">Combo Mới</a>
+        <span class="product-item-name-text">Combo Mới</span>
+        <span class="js-quickview-trigger"
+              data-mage-init='{"popup-product-view":{"action":"/combo-moi.html"}}'></span>
         <div class="product-item-description">1 Burger gà + 1 Khoai vừa + 1 Pepsi vừa</div>
         <span class="price">69,000 ₫</span><span class="price">85,000 ₫</span>
       </li>
@@ -111,6 +102,27 @@ def test_catalog_parser_and_help_center_price_precedence() -> None:
     assert len(merged) == 1
     assert merged[0].price_vnd == 69000
     assert merged[0].metadata["price_max_vnd"] == 85000
+
+
+def test_catalog_parser_keeps_simple_product_without_detail_url() -> None:
+    html = """
+    <ul class="products-grid product-items">
+      <li class="item product product-item" data-product-item="1930006">
+        <div class="product-item-info" data-id="623">
+          <span class="product-item-name-text">Khoai Tây Chiên Vừa</span>
+          <div class="product-item-description">Khoai tây chiên cỡ vừa</div>
+          <span class="price">25,000 ₫</span>
+        </div>
+      </li>
+    </ul>
+    """
+    records = parse_catalog_category_html(
+        html, "Phần ăn phụ", "https://jollibee.com.vn/phan-an-phu.html"
+    )
+    assert len(records) == 1
+    assert records[0].source_url.endswith("#product-623")
+    assert records[0].metadata["catalog_product_id"] == "623"
+    assert records[0].label == "dish"
 
 
 def test_menu_label_does_not_treat_sauce_as_combo() -> None:

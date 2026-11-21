@@ -15,16 +15,18 @@ from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
-from openpyxl import load_workbook
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from src.step_02_chatbot import (
-    ROOT_DIR,
+    STYLE_DIALOGUES,
+    SYSTEM_PROMPT,
     KnowledgeRecord,
     clean_text,
     deduplicate,
     get_settings,
+    load_records,
+    menu_reply,
     normalize_key,
     save_records,
     stable_id,
@@ -46,7 +48,7 @@ PROMOTIONS_URL = "https://jollibee.com.vn/blog/category/khuyen-mai"
 CATALOG_CATEGORIES = {
     "Món mới món ngon": "https://jollibee.com.vn/mon-moi-mon-ngon.html",
     "Gà giòn vui vẻ": "https://jollibee.com.vn/ga-gion-vui-ve.html",
-    "Mì Ý Jolly": "https://jollibee.com.vn/mi-y-jolly.html",
+    "Mì Ý Jolly": "https://jollibee.com.vn/mi-y-sot-bo-bam.html",
     "Gà sốt cay": "https://jollibee.com.vn/ga-sot-cay.html",
     "Burger/Cơm": "https://jollibee.com.vn/burger-com.html",
     "Phần ăn phụ": "https://jollibee.com.vn/phan-an-phu.html",
@@ -150,72 +152,6 @@ def _dish_key(name: str, size: str = "") -> str:
     text = re.sub(r"^0*\d+\s*", "", text)
     text = re.sub(r"\([^)]*\)", " ", text)
     return normalize_key(f"{text} {size}")
-
-
-def excel_menu_records(path: Path) -> list[KnowledgeRecord]:
-    workbook = load_workbook(path, read_only=True, data_only=True)
-    records: list[KnowledgeRecord] = []
-    fetched_at = (
-        datetime.fromtimestamp(path.stat().st_mtime, UTC)
-        .replace(microsecond=0)
-        .isoformat()
-    )
-    for sheet in workbook.worksheets:
-        category = clean_text(sheet.title)
-        if "dịch vụ" in category.casefold():
-            continue
-        for row_number, row in enumerate(sheet.iter_rows(values_only=True), start=1):
-            values = [clean_text(value) for value in row]
-            if not any(values):
-                continue
-            if category.casefold() == "combo bán chạy":
-                name = values[0] if len(values) > 0 else ""
-                detail = values[1] if len(values) > 1 else ""
-                price = parse_price(row[2] if len(row) > 2 else None)
-                aliases: list[str] = []
-            else:
-                name = values[0] if len(values) > 0 else ""
-                alias = values[1] if len(values) > 1 else ""
-                detail = values[2] if len(values) > 2 else ""
-                price = parse_price(row[3] if len(row) > 3 else None)
-                aliases = (
-                    [alias]
-                    if alias and normalize_key(alias) != normalize_key(name)
-                    else []
-                )
-            if not name:
-                continue
-            price_text = (
-                f" Giá tham khảo: {price:,} VNĐ."
-                if price is not None
-                else " Giá chưa có trong dữ liệu nguồn."
-            )
-            content = clean_text(f"{detail or name}.{price_text}")
-            source_url = f"local:data/data.xlsx#{sheet.title}!{row_number}"
-            label = classify_menu_label(name, category, detail)
-            components = (
-                parse_combo_components(detail or name) if label == "combo" else []
-            )
-            records.append(
-                KnowledgeRecord(
-                    id=stable_id("menu", source_url, name),
-                    type="menu",
-                    title=name,
-                    content=content,
-                    source_url=source_url,
-                    source_name="File Excel ban đầu",
-                    category=category,
-                    updated_at=fetched_at,
-                    price_vnd=price,
-                    label=label,
-                    is_new=is_new_product(name, category),
-                    components=components,
-                    aliases=aliases,
-                    metadata={"source_kind": "excel_fallback", "row": row_number},
-                )
-            )
-    workbook.close()
-    return records
 
 
 def _session() -> requests.Session:
@@ -482,10 +418,31 @@ def parse_catalog_category_html(
     seen_urls: set[str] = set()
     for card in cards:
         link = card.select_one("a.product-item-link, .product-item-name a, a[href]")
-        if link is None:
-            continue
-        title = clean_text(link.get_text(" ", strip=True) or link.get("title"))
-        href = link.get("href")
+        title_node = card.select_one(
+            ".product-item-name-text, .product-item-name, [itemprop='name']"
+        )
+        title = clean_text(
+            link.get_text(" ", strip=True)
+            if link is not None
+            else title_node.get_text(" ", strip=True)
+            if title_node is not None
+            else ""
+        )
+        href = link.get("href") if link is not None else None
+        if not isinstance(href, str):
+            action_node = card.select_one("[data-mage-init*='popup-product-view']")
+            action_config = (
+                clean_text(action_node.get("data-mage-init")) if action_node else ""
+            )
+            action_match = re.search(r'"action"\s*:\s*"([^"]+)"', action_config)
+            href = action_match.group(1) if action_match else None
+        info_node = card.select_one(".product-item-info")
+        product_id = clean_text(
+            (info_node.get("data-id") if info_node else None)
+            or card.get("data-product-item")
+        )
+        if not isinstance(href, str) and product_id:
+            href = f"#product-{product_id}"
         if not title or not isinstance(href, str):
             continue
         product_url = urljoin(source_url, href)
@@ -541,6 +498,7 @@ def parse_catalog_category_html(
                     "source_urls": [product_url, source_url],
                     "catalog_category": category,
                     "catalog_category_url": source_url,
+                    "catalog_product_id": product_id,
                     "composition": description,
                     "price_min_vnd": price_min,
                     "price_max_vnd": price_max,
@@ -633,22 +591,32 @@ def catalog_menu_records(
     records: list[KnowledgeRecord] = []
     errors: list[str] = []
     for category, category_url in CATALOG_CATEGORIES.items():
-        try:
-            response = _get(session, category_url)
-            category_records = parse_catalog_category_html(
-                response.text, category, category_url
-            )
-            if not category_records:
-                errors.append(f"{category}: không tìm thấy product card")
-                continue
-            records.extend(category_records)
-        except (requests.RequestException, ValueError) as exc:
-            errors.append(f"{category}: {exc}")
+        category_records: list[KnowledgeRecord] = []
+        last_error = "không tìm thấy product card"
+        with _session() as category_session:
+            for attempt in range(3):
+                try:
+                    response = _get(category_session, category_url)
+                    category_records = parse_catalog_category_html(
+                        response.text, category, category_url
+                    )
+                    if category_records:
+                        break
+                except (requests.RequestException, ValueError) as exc:
+                    last_error = str(exc)
+                if attempt < 2:
+                    time.sleep(0.5 * (attempt + 1))
+        if not category_records:
+            errors.append(f"{category}: {last_error}")
+            continue
+        records.extend(category_records)
 
     unique: dict[str, KnowledgeRecord] = {}
     for record in records:
         unique.setdefault(record.source_url, record)
     for record in unique.values():
+        if "#product-" in record.source_url:
+            continue
         try:
             enrich_catalog_record(record, _get(session, record.source_url).text)
             time.sleep(0.05)
@@ -778,35 +746,69 @@ def crawl_official_records() -> tuple[list[KnowledgeRecord], dict[str, int], lis
     return records, counts, crawl_errors
 
 
-def build_knowledge_base(
-    excel_path: Path, output_path: Path, offline: bool = False
-) -> dict[str, object]:
-    excel_records = excel_menu_records(excel_path) if excel_path.exists() else []
-    official_records: list[KnowledgeRecord] = []
-    crawl_counts: dict[str, int] = {}
-    crawl_error = ""
-    catalog_errors: list[str] = []
-    if not offline:
-        try:
-            official_records, crawl_counts, catalog_errors = crawl_official_records()
-        except (requests.RequestException, ValueError, json.JSONDecodeError) as exc:
-            crawl_error = str(exc)
-            LOGGER.warning("Crawl thất bại, dùng menu Excel làm fallback: %s", exc)
-
-    official_menu = [record for record in official_records if record.type == "menu"]
-    non_menu = [record for record in official_records if record.type != "menu"]
-    final_menu = official_menu if official_menu else excel_records
-    link_combo_components(final_menu)
-    final_records = deduplicate([*final_menu, *non_menu])
+def build_knowledge_base(output_path: Path) -> dict[str, object]:
+    official_records, crawl_counts, catalog_errors = crawl_official_records()
+    menu = [record for record in official_records if record.type == "menu"]
+    link_combo_components(menu)
+    final_records = deduplicate(official_records)
     save_records(output_path, final_records)
     return {
         "output": str(output_path),
         "records": len(final_records),
-        "menu_source": "official_web" if official_menu else "excel_fallback",
+        "menu_source": "official_web",
         "crawl_counts": crawl_counts,
-        "crawl_error": crawl_error,
+        "crawl_error": "",
         "catalog_errors": catalog_errors,
     }
+
+
+def build_persona_dataset(knowledge_path: Path) -> dict[str, object]:
+    """Generate grounded synthetic conversations, separate from runtime knowledge."""
+    records = load_records(knowledge_path)
+    if not records:
+        raise ValueError("Chưa có dữ liệu tri thức để tạo hội thoại")
+    rows = []
+    for index, (question, answer) in enumerate(STYLE_DIALOGUES):
+        rows.append(
+            {
+                "id": f"style-{index}",
+                "synthetic": True,
+                "source_ids": [],
+                "source_urls": [],
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": question},
+                    {"role": "assistant", "content": answer},
+                ],
+            }
+        )
+    for record in records:
+        if record.label not in {"dish", "combo"}:
+            continue
+        for index, question in enumerate(record.questions):
+            rows.append(
+                {
+                    "id": f"{record.id}-{index}",
+                    "synthetic": True,
+                    "source_ids": [record.id],
+                    "source_urls": [record.source_url],
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {
+                            "role": "user",
+                            "content": f"Thông tin món: {record.content}\nThành phần: {json.dumps(record.components, ensure_ascii=False)}\nCâu hỏi: {question}",
+                        },
+                        {"role": "assistant", "content": menu_reply(record)},
+                    ],
+                }
+            )
+    output = knowledge_path.parent / "persona_dialogues.jsonl"
+    temporary = output.with_suffix(".jsonl.tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    temporary.replace(output)
+    return {"output": str(output), "conversations": len(rows), "synthetic": True}
 
 
 def main() -> None:
@@ -815,16 +817,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Tạo một file tri thức duy nhất cho chatbot Jollibee"
     )
-    parser.add_argument("--excel", type=Path, default=ROOT_DIR / "data" / "data.xlsx")
     parser.add_argument("--output", type=Path, default=get_settings().knowledge_file)
     parser.add_argument(
-        "--offline",
+        "--persona",
         action="store_true",
-        help="Chỉ chuẩn hóa file Excel, không crawl web",
+        help="Tạo dataset hội thoại từ JSONL hiện có, không crawl lại",
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    result = build_knowledge_base(args.excel, args.output, args.offline)
+    result = (
+        build_persona_dataset(args.output)
+        if args.persona
+        else build_knowledge_base(args.output)
+    )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

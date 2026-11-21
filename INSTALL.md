@@ -70,6 +70,12 @@ CHAT_MODEL=qwen3:1.7b
 EMBED_MODEL=qwen3-embedding:0.6b
 TOP_K=5
 KNOWLEDGE_FILE=data/knowledge_base.jsonl
+SEARCH_INDEX_FILE=data/search_index.npz
+SEARCH_INDEX_AUTOBUILD=true
+RETRIEVAL_MIN_SCORE=0.62
+OLLAMA_KEEP_ALIVE=30m
+OLLAMA_NUM_CTX=4096
+OLLAMA_NUM_PREDICT=256
 ORDER_URL=https://jollibee.com.vn/
 ```
 
@@ -122,7 +128,11 @@ qwen3:1.7b
 qwen3-embedding:0.6b
 ```
 
-Ollama thường tự chạy nền trên Windows. Nếu API chưa hoạt động, chạy:
+Khi chạy Streamlit, `step_03_streamlit_app.py` tự tìm và khởi động Ollama trên
+`localhost`. Có thể tắt chức năng này bằng cách đặt `OLLAMA_AUTOSTART=false` trong
+file `.env`.
+
+Nếu muốn chạy Ollama thủ công, dùng:
 
 ```powershell
 ollama serve
@@ -134,23 +144,30 @@ Giữ cửa sổ này mở và dùng một cửa sổ PowerShell khác để ch�
 
 Nếu repository đã có `data/knowledge_base.jsonl`, có thể bỏ qua bước này.
 
-Crawl lại dữ liệu chính thức:
+Crawl lại dữ liệu chính thức từ Help Center và catalog đặt món:
 
 ```powershell
 .\.venv\Scripts\python.exe -m src.step_01_ingest
 ```
 
-Chỉ tạo dữ liệu từ file Excel khi không có mạng:
+Tạo search index để truy vấn nhanh và chính xác hơn:
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.step_01_ingest --offline
+.\.venv\Scripts\python.exe -m src.step_02_chatbot --build-index
 ```
+
+Nếu index thiếu hoặc không còn khớp với dữ liệu, ứng dụng sẽ tự tạo lại khi
+Ollama sẵn sàng.
 
 Chatbot chỉ đọc file dữ liệu hợp nhất:
 
 ```text
 data/knowledge_base.jsonl
 ```
+
+Trong file này, món ăn có `label: "dish"`, combo có `label: "combo"`, cửa hàng có
+`label: "address"`. Mỗi combo chứa danh sách `components` và liên kết `dish_id`
+khi thành phần khớp với một món bán độc lập.
 
 ## 8. Chạy ứng dụng
 
